@@ -109,7 +109,7 @@ public class VerifyResponseTask implements Runnable {
     @Override
     public void run() {
         try {
-            verifyResponse(session);
+            verifyResponse(false);
         } finally {
             //this is a fake packet; it shouldn't be sent to the server
             synchronized (packetEvent.getAsyncMarker().getProcessingLock()) {
@@ -120,7 +120,12 @@ public class VerifyResponseTask implements Runnable {
         }
     }
 
-    private void verifyResponse(BukkitLoginSession session) {
+    // Called by the inline listener. The packet has already been cancelled, not queued by ProtocolLib.
+    void startTranslatedLogin() {
+        verifyResponse(true);
+    }
+
+    private void verifyResponse(boolean translated) {
         PrivateKey privateKey = serverKey.getPrivate();
 
         SecretKey loginKey;
@@ -141,13 +146,27 @@ public class VerifyResponseTask implements Runnable {
         }
 
         String serverId = EncryptionUtil.getServerIdHashString("", loginKey, serverKey.getPublic());
+        if (translated) {
+            // Only installing the transport handlers must be synchronous. Never block Netty on the session API.
+            plugin.getScheduler().runAsync(() -> verifySession(serverId, true));
+        } else {
+            verifySession(serverId, false);
+        }
+    }
 
+    private void verifySession(String serverId, boolean translated) {
         String requestedUsername = session.getRequestUsername();
         InetSocketAddress socketAddress = player.getAddress();
         try {
             MojangResolver resolver = plugin.getCore().getResolver();
             InetAddress address = socketAddress.getAddress();
-            Optional<Verification> response = resolver.hasJoined(requestedUsername, serverId, address);
+            Optional<Verification> response = translated
+                    ? ViaVersionLogin.hasJoined(plugin.getServer(), resolver, requestedUsername, serverId, address)
+                    : resolver.hasJoined(requestedUsername, serverId, address);
+            if (plugin.getSession(socketAddress) != session) {
+                disconnect("invalid-request", "Login session expired for {}", requestedUsername);
+                return;
+            }
             if (response.isPresent()) {
                 encryptConnection(session, requestedUsername, response.get());
             } else {

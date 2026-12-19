@@ -18,6 +18,7 @@ softdepend:
     # We depend on either ProtocolLib or ProtocolSupport
     - ProtocolSupport
     - ProtocolLib
+    - ViaVersion
     # Premium variable
     - PlaceholderAPI
     # Bedrock Player Bridge

@@ -27,6 +27,7 @@ package com.github.games647.fastlogin.bukkit.listener.protocollib;
 
 import com.comphenix.protocol.PacketType;
 import com.comphenix.protocol.ProtocolLibrary;
+import com.comphenix.protocol.ProtocolManager;
 import com.comphenix.protocol.events.PacketAdapter;
 import com.comphenix.protocol.events.PacketContainer;
 import com.comphenix.protocol.events.PacketEvent;
@@ -95,19 +96,38 @@ public class ProtocolLibListener extends PacketAdapter {
     }
 
     public static void register(FastLoginBukkit plugin, AntiBotService antiBotService, boolean verifyClientKeys) {
-        // they will be created with a static builder, because otherwise it will throw a NoClassDefFoundError
-        // TODO: make synchronous processing, but do web or database requests async
-        ProtocolLibrary.getProtocolManager()
-                .getAsynchronousManager()
-                .registerAsyncHandler(new ProtocolLibListener(plugin, antiBotService, verifyClientKeys))
-                .start();
+        ProtocolManager manager = ProtocolLibrary.getProtocolManager();
+        ProtocolLibListener listener = new ProtocolLibListener(plugin, antiBotService, verifyClientKeys);
+        manager.getAsynchronousManager().registerAsyncHandler(listener).start();
+
+        if (plugin.isPluginInstalled("ViaVersion") && ViaVersionLogin.isSupported()) {
+            // ViaVersion needs the server handlers before its call to sendToServer returns. A regular
+            // ProtocolLib listener runs inside that call, before dispatch to the async handler above.
+            manager.addPacketListener(new PacketAdapter(plugin, ENCRYPTION_BEGIN) {
+                @Override
+                public void onPacketReceiving(PacketEvent event) {
+                    if (!listener.canProcess(event)) {
+                        return;
+                    }
+
+                    Player sender = event.getPlayer();
+                    if (ViaVersionLogin.isTranslated(getChannel(sender))) {
+                        // Consume this response exactly once: neither the async listener nor vanilla owns it.
+                        event.setCancelled(true);
+                        listener.onEncryptionBegin(event, sender, true);
+                    }
+                }
+            });
+        }
+    }
+
+    private boolean canProcess(PacketEvent event) {
+        return !event.isCancelled() && plugin.getCore().getAuthPluginHook() != null && plugin.isServerFullyStarted();
     }
 
     @Override
     public void onPacketReceiving(PacketEvent packetEvent) {
-        if (packetEvent.isCancelled()
-                || plugin.getCore().getAuthPluginHook() == null
-                || !plugin.isServerFullyStarted()) {
+        if (!canProcess(packetEvent)) {
             return;
         }
 
@@ -146,7 +166,7 @@ public class ProtocolLibListener extends PacketAdapter {
                         break;
                 }
             } else if (packetType == ENCRYPTION_BEGIN) {
-                onEncryptionBegin(packetEvent, sender);
+                onEncryptionBegin(packetEvent, sender, false);
             } else {
                 plugin.getLog().warn("Unknown packet type received {}", packetType);
             }
@@ -171,7 +191,7 @@ public class ProtocolLibListener extends PacketAdapter {
         return packetType;
     }
 
-    private void onEncryptionBegin(PacketEvent packetEvent, Player sender) {
+    private void onEncryptionBegin(PacketEvent packetEvent, Player sender, boolean translated) {
         byte[] sharedSecret = packetEvent.getPacket().getByteArrays().read(0);
 
         BukkitLoginSession session = plugin.getSession(sender.getAddress());
@@ -181,12 +201,15 @@ public class ProtocolLibListener extends PacketAdapter {
         } else {
             byte[] expectedVerifyToken = session.getVerifyToken();
             if (verifyNonce(sender, packetEvent.getPacket(), session.getClientPublicKey(), expectedVerifyToken)) {
-                packetEvent.getAsyncMarker().incrementProcessingDelay();
-
-                Runnable verifyTask = new VerifyResponseTask(
+                VerifyResponseTask verifyTask = new VerifyResponseTask(
                         plugin, packetEvent, sender, session, sharedSecret, keyPair
                 );
-                plugin.getScheduler().runAsync(verifyTask);
+                if (translated) {
+                    verifyTask.startTranslatedLogin();
+                } else {
+                    packetEvent.getAsyncMarker().incrementProcessingDelay();
+                    plugin.getScheduler().runAsync(verifyTask);
+                }
             } else {
                 sender.kickPlayer(plugin.getCore().getMessage("invalid-verify-token"));
             }

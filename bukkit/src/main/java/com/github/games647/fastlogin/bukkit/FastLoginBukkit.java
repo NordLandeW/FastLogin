@@ -198,6 +198,7 @@ public class FastLoginBukkit extends JavaPlugin implements PlatformPlugin<Comman
 
         if (getServer().getPluginManager().isPluginEnabled("ProtocolLib")) {
             ProtocolLibrary.getProtocolManager().getAsynchronousManager().unregisterAsyncHandlers(this);
+            ProtocolLibrary.getProtocolManager().removePacketListeners(this);
         }
     }
 
